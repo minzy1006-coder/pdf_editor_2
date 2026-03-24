@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>초고속 PDF 목차 생성기 (기존 목차 로드)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- pdf-lib -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <style>
+        body { font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, 'Helvetica Neue', 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        
+        .ghost-item { opacity: 0.4; background-color: #e0e7ff; border: 1px dashed #4f46e5; }
+        .drag-over-top { border-top: 2px solid #4f46e5 !important; }
+        .drop-zone { transition: all 0.3s ease; }
+        .drop-zone.dragover { background-color: #eef2ff; border-color: #4f46e5; transform: scale(1.02); }
+
+        @keyframes fadeOutUp {
+            0% { opacity: 1; transform: translateY(0); }
+            80% { opacity: 1; transform: translateY(0); }
+            100% { opacity: 0; transform: translateY(-20px); }
+        }
+        .toast-anim { animation: fadeOutUp 2s forwards; }
+
+        .pdf-text-layer {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            line-height: 1;
+            z-index: 10;
+        }
+        .pdf-text-layer span {
+            color: transparent;
+            position: absolute;
+            white-space: pre;
+            cursor: text;
+            transform-origin: 0% 0%;
+            display: inline-block;
+        }
+        .pdf-text-layer span::selection {
+            background: rgba(79, 70, 229, 0.35);
+            color: transparent;
+        }
+        
+        .suggestion-item { animation: slideIn 0.3s ease-out; }
+        @keyframes slideIn { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
+
+        /* 🚀 활성화된(선택된) 목차 스타일 추가 */
+        .selected-bookmark {
+            background-color: #eef2ff !important; 
+            border-left-color: #4f46e5 !important; 
+            border-left-width: 4px !important;
+        }
+    </style>
+</head>
+<body class="w-screen h-screen overflow-hidden bg-gray-100 flex text-gray-800 relative">
+
+    <div id="toastContainer" class="fixed top-5 left-1/2 transform -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- 좌측 사이드바 -->
+    <aside id="sidebar" class="bg-white flex flex-col z-20 shadow-lg shrink-0 relative" style="width: 450px; min-width: 260px;">
+        <div class="bg-indigo-600 p-4 text-white shrink-0 relative overflow-hidden flex justify-between items-center">
+            <div class="z-10 relative">
+                <h1 class="text-lg font-bold flex items-center tracking-tight"><i class="fa-solid fa-bolt mr-2 text-xl text-yellow-300"></i>초고속 PDF 목차 생성기</h1>
+                <p class="text-indigo-100 text-[11px] mt-1">기존 목차 로드 완벽 지원 / 본문 스캔 추가 기능</p>
+            </div>
+            <i class="fa-solid fa-file-pdf absolute -right-4 -bottom-4 text-6xl opacity-10"></i>
+        </div>
+
+        <div class="flex-1 flex flex-col min-h-0">
+            <!-- 파일 업로드 영역 -->
+            <div class="p-2.5 border-b border-gray-100 shrink-0">
+                <div id="dropZone" class="drop-zone border-2 border-dashed border-gray-300 rounded-lg p-2 cursor-pointer hover:bg-gray-50 flex items-center justify-between gap-2 group transition-colors">
+                    <div class="flex items-center gap-2 overflow-hidden flex-1">
+                        <div class="w-8 h-8 bg-indigo-50 text-indigo-500 rounded-full flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
+                            <i class="fa-solid fa-cloud-arrow-up text-sm"></i>
+                        </div>
+                        <div class="flex flex-col min-w-0">
+                            <p class="text-xs font-bold text-gray-700 truncate">PDF 파일을 선택하거나 드롭</p>
+                            <p id="fileNameDisplay" class="text-[10px] text-gray-400 truncate mt-0.5">현재 열린 문서가 없습니다.</p>
+                        </div>
+                    </div>
+                    <button id="resetFileBtn" class="hidden shrink-0 text-gray-400 hover:text-red-500 transition-colors p-1" title="파일 닫기">
+                        <i class="fa-solid fa-circle-xmark text-sm"></i>
+                    </button>
+                    <input type="file" id="fileInput" accept=".pdf" class="hidden">
+                </div>
+            </div>
+
+            <!-- 책갈피 직접 추가 영역 -->
+            <div class="p-3 border-b border-gray-200 bg-gray-50 shrink-0 relative">
+                <div id="sidebarOverlay" class="absolute inset-0 bg-white/60 z-10 backdrop-blur-[1px]"></div>
+                
+                <div class="flex flex-col gap-2">
+                    <div class="flex justify-between items-center">
+                        <span class="text-sm font-bold text-gray-700 flex items-center"><i class="fa-solid fa-pen-to-square mr-1.5 text-indigo-500"></i>직접 입력 추가</span>
+                        <span class="text-[10px] text-indigo-500 bg-indigo-100 px-1.5 py-0.5 rounded font-bold"><i class="fa-solid fa-link mr-1"></i>목차 선택 시 하위 삽입</span>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <select id="bookmarkDepthSelect" class="border border-gray-300 rounded-md p-1.5 text-xs focus:ring-indigo-500 focus:border-indigo-500 outline-none w-16 shrink-0 bg-white shadow-sm font-medium text-gray-700 transition-colors">
+                            <option value="0" selected>0단계</option>
+                            <option value="1">1단계</option>
+                            <option value="2">2단계</option>
+                            <option value="3">3단계</option>
+                            <option value="4">4단계</option>
+                        </select>
+                        <input type="text" id="bookmarkTitleInput" class="flex-1 border border-gray-300 rounded-md p-1.5 text-xs focus:ring-indigo-500 focus:border-indigo-500 outline-none min-w-0 shadow-sm transition-colors" placeholder="드래그 시 단수 자동 설정">
+                        <button id="addBookmarkBtn" class="bg-indigo-600 text-white px-3 rounded-md text-xs font-bold hover:bg-indigo-700 transition-colors shadow-sm shrink-0 whitespace-nowrap">추가(Enter)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 리스트 컨트롤바 -->
+            <div class="p-2.5 border-b border-gray-100 flex justify-between items-center bg-white shrink-0 z-0">
+                <div class="flex items-center">
+                    <span class="text-xs font-bold text-gray-600 flex items-center">
+                        목차 목록 <span id="bookmarkCount" class="text-indigo-600 mx-1">0</span>
+                        <span id="autoSaveIndicator" class="ml-1 text-[10px] text-green-500 font-normal hidden opacity-0 transition-opacity"><i class="fa-solid fa-cloud-arrow-up mr-0.5"></i>자동저장</span>
+                    </span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <button id="replaceCharsBtn" class="text-[10px] bg-green-50 text-green-700 hover:bg-green-100 border border-green-200 px-2 py-1 rounded transition-colors shadow-sm" title="특수문자를 표준 양식으로 일괄 변환">
+                        <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>치환
+                    </button>
+                    <button id="autoSortBtn" class="text-[10px] bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 px-2 py-1 rounded transition-colors shadow-sm" title="표, 그림 등을 표목차 밑으로 자동 분류">
+                        <i class="fa-solid fa-layer-group mr-1"></i>정렬
+                    </button>
+                </div>
+            </div>
+
+            <!-- 🚀 상단 고정(Pinned) 목차 영역 -->
+            <div id="pinnedSection" class="hidden flex-col shrink-0 bg-indigo-50/50 border-b border-indigo-200 z-10 relative">
+                <div class="px-3 py-1.5 text-[10px] font-bold text-indigo-700 flex items-center bg-indigo-100/70 border-b border-indigo-200">
+                    <i class="fa-solid fa-thumbtack mr-1.5"></i> 상단 고정 항목 (참고용)
+                </div>
+                <ul id="pinnedBookmarkList" class="max-h-40 overflow-y-auto p-2 content-start space-y-1"></ul>
+            </div>
+
+            <!-- 메인 스크롤 목록 -->
+            <ul id="bookmarkList" class="flex-1 overflow-y-auto p-2.5 bg-gray-50/50 content-start relative">
+                <li id="emptyBookmarkState" class="text-gray-400 text-xs text-center mt-10 flex flex-col items-center gap-2 absolute inset-0 pt-10">
+                    <i class="fa-regular fa-folder-open text-3xl opacity-30 mb-1"></i>
+                    아직 추가된 책갈피가 없습니다.
+                </li>
+            </ul>
+
+            <!-- 액션 버튼 하단 -->
+            <div class="p-3 bg-white border-t border-gray-200 shrink-0 flex flex-col gap-1.5 z-0">
+                <div id="progressSection" class="hidden mb-1">
+                    <div class="flex justify-between items-center mb-1">
+                        <span id="statusText" class="text-[10px] font-bold text-indigo-600">처리 중...</span>
+                    </div>
+                    <div class="w-full bg-gray-100 rounded-full h-1.5 overflow-hidden">
+                        <div id="progressBar" class="bg-indigo-500 h-1.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-1.5 mb-0.5">
+                    <button id="savePdfBtn" class="w-full py-2 bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg transition-colors shadow-sm text-sm font-bold flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        <i class="fa-solid fa-file-arrow-down mr-1.5"></i> PDF 저장
+                    </button>
+                </div>
+                <div class="grid grid-cols-2 gap-1.5">
+                    <button id="saveTxtBtn" class="w-full py-1.5 bg-gray-50 text-gray-700 border border-gray-200 hover:bg-gray-100 rounded-lg transition-colors shadow-sm text-xs font-bold flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        <i class="fa-solid fa-file-lines mr-1.5"></i> TXT 저장
+                    </button>
+                    <button id="saveTocBtn" class="w-full py-1.5 bg-gray-50 text-gray-700 border border-gray-200 hover:bg-gray-100 rounded-lg transition-colors shadow-sm text-xs font-bold flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        <i class="fa-solid fa-list-ol mr-1.5"></i> TOC 저장
+                    </button>
+                </div>
+                <button id="clearBtn" class="w-full py-1.5 text-xs text-red-500 bg-red-50 hover:bg-red-100 rounded-lg transition-colors border border-red-100 disabled:opacity-50 disabled:cursor-not-allowed font-bold" disabled>
+                    모두 지우기 및 초기화
+                </button>
+            </div>
+        </div>
+    </aside>
+
+    <!-- 리사이저 (중간) -->
+    <div id="resizer" class="w-1.5 bg-gray-200 hover:bg-indigo-500 cursor-col-resize z-30 flex flex-col justify-center items-center shrink-0 transition-colors">
+        <div class="w-0.5 h-8 bg-gray-400 rounded-full pointer-events-none"></div>
+    </div>
+
+    <!-- 우측 메인 뷰어 -->
+    <main class="flex-1 flex flex-col min-w-0 bg-gray-800 relative">
+        
+        <!-- 뷰어 상단 툴바 -->
+        <div class="h-12 bg-gray-900 border-b border-gray-700 flex justify-between items-center px-4 shrink-0 shadow-md z-10">
+            <div class="flex items-center space-x-3">
+                <div class="flex items-center bg-gray-800 rounded-md border border-gray-600 p-0.5">
+                    <button id="fitPageBtn" class="w-7 h-7 flex items-center justify-center text-indigo-400 hover:text-white hover:bg-gray-700 rounded transition-colors" title="세로 화면 꽉 차게 맞춤"><i class="fa-solid fa-arrows-up-down"></i></button>
+                    <div class="w-px h-4 bg-gray-600 mx-1"></div>
+                    <button id="zoomOutBtn" class="w-7 h-7 flex items-center justify-center text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors" title="축소"><i class="fa-solid fa-minus text-xs"></i></button>
+                    <span id="zoomIndicator" class="text-xs text-white font-bold w-12 text-center">맞춤</span>
+                    <button id="zoomInBtn" class="w-7 h-7 flex items-center justify-center text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors" title="확대"><i class="fa-solid fa-plus text-xs"></i></button>
+                </div>
+            </div>
+            
+            <div class="flex items-center space-x-3">
+                <button id="prevPageBtn" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-800 text-white border border-gray-600 hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"><i class="fa-solid fa-chevron-left"></i></button>
+                
+                <div class="flex items-center bg-gray-800 rounded-md border border-gray-600 overflow-hidden" title="페이지 번호를 입력하고 Enter를 누르세요">
+                    <input type="number" id="pageIndicatorCurrent" value="0" min="1" class="w-12 py-1 text-center bg-transparent text-indigo-400 font-bold text-sm outline-none focus:bg-gray-700">
+                    <span class="text-gray-500 px-1">/</span>
+                    <span id="pageIndicatorTotal" class="text-white font-bold text-sm px-2 w-12 text-center">0</span>
+                </div>
+
+                <button id="nextPageBtn" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-800 text-white border border-gray-600 hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"><i class="fa-solid fa-chevron-right"></i></button>
+            </div>
+            
+            <div class="text-right text-gray-400 text-xs flex items-center">
+                 <i class="fa-solid fa-mouse mr-1"></i> 휠 넘김 또는 <i class="fa-solid fa-arrow-down ml-1 mr-0.5"></i> 화살표
+            </div>
+        </div>
+
+        <!-- 자동 스캔 추천 패널 -->
+        <div id="scannerPanel" class="absolute top-16 right-8 w-80 bg-white/95 backdrop-blur-sm rounded-xl shadow-2xl border border-gray-200 z-30 flex flex-col hidden overflow-hidden transition-all duration-300 transform origin-top-right">
+            <div class="bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2.5 flex justify-between items-center text-white cursor-pointer" id="scannerHeader">
+                <h3 class="font-bold text-sm flex items-center"><i class="fa-solid fa-radar mr-2 text-blue-200 animate-pulse"></i>이 페이지의 제목 (스캔됨)</h3>
+                <i class="fa-solid fa-chevron-up text-xs transition-transform duration-200" id="scannerToggleIcon"></i>
+            </div>
+            <div id="scannerContent" class="max-h-96 overflow-y-auto p-2 bg-gray-50/50">
+                <ul id="suggestionList" class="space-y-1.5">
+                </ul>
+                <div id="noSuggestionMsg" class="text-xs text-gray-400 text-center py-4 hidden">
+                    <i class="fa-regular fa-face-frown mb-1"></i><br>감지된 제목 패턴이 없습니다.
+                </div>
+            </div>
+        </div>
+
+        <!-- 🚀 문서 뷰어 영역 및 페이지 스크롤바 래퍼 -->
+        <div class="flex-1 flex flex-row relative min-h-0">
+            <div id="previewCol" class="flex-1 relative overflow-auto flex items-center justify-center bg-gray-800 p-4">
+                <div id="emptyState" class="absolute inset-0 flex flex-col items-center justify-center text-gray-500 z-20 bg-gray-800 pointer-events-none">
+                    <i class="fa-solid fa-file-pdf text-6xl mb-4 opacity-30"></i>
+                    <p class="text-lg font-medium mb-2">좌측에서 PDF 파일을 열어주세요</p>
+                    <div class="bg-gray-700 p-5 rounded-lg text-sm text-gray-300 mt-4 max-w-xl pointer-events-auto shadow-lg">
+                        <p class="font-bold text-white mb-3 text-base border-b border-gray-600 pb-2"><i class="fa-solid fa-rocket text-yellow-400 mr-1"></i> 가장 효율적인 작업 가이드</p>
+                        <ol class="list-decimal pl-5 space-y-2 text-gray-300">
+                            <li>목차 목록 중 <strong>하나를 클릭해 선택</strong>합니다. (파란색 하이라이트)</li>
+                            <li>본문 텍스트를 드래그하고 <strong>Enter</strong>를 칩니다.</li>
+                            <li>선택했던 항목의 <strong>바로 아래 하위 목차(Depth+1)로 쏙!</strong> 삽입됩니다.</li>
+                            <li>잘못 쓴 이름은 아이템 우측의 <strong>연필(✏️)버튼</strong>을 눌러 바로 수정하세요.</li>
+                        </ol>
+                    </div>
+                </div>
+
+                <!-- PDF 컨테이너 -->
+                <div id="canvasWrapper" class="relative origin-top-left" style="transform: scale(1);">
+                </div>
+            </div>
+            
+            <!-- 🚀 커스텀 페이지 스크롤바 -->
+            <div id="pageScrollTrack" class="w-4 bg-gray-900 border-l border-gray-700 z-30 cursor-pointer relative hidden shrink-0">
+                <div id="pageScrollThumb" class="absolute top-[2px] right-0 left-0 bg-gray-600 hover:bg-gray-400 rounded-full mx-[2px] transition-colors shadow-sm" style="height: 60px;"></div>
+                <div id="pageScrollTooltip" class="absolute right-6 bg-indigo-600 text-white text-[11px] font-bold px-2 py-1 rounded hidden transform -translate-y-1/2 pointer-events-none whitespace-nowrap shadow-lg border border-indigo-400 z-50">
+                    p.1
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // DOM 요소 모음
+        const sidebar = document.getElementById('sidebar');
+        const resizer = document.getElementById('resizer');
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const fileNameDisplay = document.getElementById('fileNameDisplay');
+        const resetFileBtn = document.getElementById('resetFileBtn');
+        const sidebarOverlay = document.getElementById('sidebarOverlay');
+        const toastContainer = document.getElementById('toastContainer');
+        
+        const prevPageBtn = document.getElementById('prevPageBtn');
+        const nextPageBtn = document.getElementById('nextPageBtn');
+        const pageIndicatorCurrent = document.getElementById('pageIndicatorCurrent'); 
+        const pageIndicatorTotal = document.getElementById('pageIndicatorTotal');
+        const emptyState = document.getElementById('emptyState');
+        const previewCol = document.getElementById('previewCol');
+        const canvasWrapper = document.getElementById('canvasWrapper');
+        
+        // 스크롤바 요소 
+        const pageScrollTrack = document.getElementById('pageScrollTrack');
+        const pageScrollThumb = document.getElementById('pageScrollThumb');
+        const pageScrollTooltip = document.getElementById('pageScrollTooltip');
+        
+        const zoomInBtn = document.getElementById('zoomInBtn');
+        const zoomOutBtn = document.getElementById('zoomOutBtn');
+        const zoomIndicator = document.getElementById('zoomIndicator');
+        const fitPageBtn = document.getElementById('fitPageBtn');
+        
+        // 자동 스캔 패널
+        const scannerPanel = document.getElementById('scannerPanel');
+        const scannerHeader = document.getElementById('scannerHeader');
+        const scannerContent = document.getElementById('scannerContent');
+        const scannerToggleIcon = document.getElementById('scannerToggleIcon');
+        const suggestionList = document.getElementById('suggestionList');
+        const noSuggestionMsg = document.getElementById('noSuggestionMsg');
+
+        const bookmarkDepthSelect = document.getElementById('bookmarkDepthSelect');
+        const bookmarkTitleInput = document.getElementById('bookmarkTitleInput');
+        const addBookmarkBtn = document.getElementById('addBookmarkBtn');
+        const autoSortBtn = document.getElementById('autoSortBtn'); 
+        const replaceCharsBtn = document.getElementById('replaceCharsBtn');
+        
+        // 목차 리스트
+        const bookmarkList = document.getElementById('bookmarkList');
+        const pinnedBookmarkList = document.getElementById('pinnedBookmarkList');
+        const pinnedSection = document.getElementById('pinnedSection');
+        const emptyBookmarkState = document.getElementById('emptyBookmarkState'); 
+        const bookmarkCountSpan = document.getElementById('bookmarkCount');
+        
+        const savePdfBtn = document.getElementById('savePdfBtn');
+        const saveTxtBtn = document.getElementById('saveTxtBtn');
+        const saveTocBtn = document.getElementById('saveTocBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const progressSection = document.getElementById('progressSection');
+        const statusText = document.getElementById('statusText');
+        const progressBar = document.getElementById('progressBar');
+
+        // 전역 상태
+        let globalPdfDoc = null;
+        let currentFileObj = null; 
+        let currentFileUrl = null; 
+        let currentFileName = '';
+        let currentPage = 0;
+        let totalPages = 0;
+        let bookmarks = []; 
+        let draggedBookmarkIndex = null;
+        let activeBookmarkIndex = null; 
+        let editingBookmarkIndex = null; 
+        let isDraggingPageScroll = false; 
+        
+        let currentZoom = 1.0; 
+        let isFitMode = true; 
+        const ZOOM_STEP = 0.2;
+        const MIN_ZOOM = 0.5;
+        const MAX_ZOOM = 4.0;
+
+        // --- 스캐너 패널 접기/펴기 ---
+        let isScannerOpen = true;
+        scannerHeader.addEventListener('click', () => {
+            isScannerOpen = !isScannerOpen;
+            if(isScannerOpen) {
+                scannerContent.classList.remove('hidden');
+                scannerToggleIcon.classList.remove('rotate-180');
+            } else {
+                scannerContent.classList.add('hidden');
+                scannerToggleIcon.classList.add('rotate-180');
+            }
+        });
+
+        function showToast(message, type = 'success') {
+            const toast = document.createElement('div');
+            const icon = type === 'success' ? '<i class="fa-solid fa-check-circle text-green-500"></i>' : '<i class="fa-solid fa-bolt text-yellow-400"></i>';
+            toast.className = 'bg-gray-900 text-white px-4 py-2 rounded-lg shadow-xl text-sm font-bold flex items-center gap-2 toast-anim z-50';
+            toast.innerHTML = `${icon} ${message}`;
+            toastContainer.appendChild(toast);
+            setTimeout(() => { if (toast.parentNode) toast.remove(); }, 2000);
+        }
+
+        function cleanTitleText(text) {
+            return text.replace(/^[\s\n\r\t■\-•▶▷\*\#]+/, '').replace(/\s{2,}/g, ' ').trim();
+        }
+
+        function guessDepth(text) {
+            if (/^제\s*\d+\s*[장편절]/.test(text) || /^Part\s*\d+/i.test(text)) return 0;
+            if (/^\d+\.(?!\d)/.test(text) || /^[IVX]+\./.test(text)) return 1;
+            if (/^\d+\.\d+(?!\.)/.test(text) || /^[가-힣]\./.test(text)) return 2;
+            if (/^\d+\.\d+\.\d+/.test(text) || /^\d+\)/.test(text) || /^[a-z]\./i.test(text)) return 3;
+            if (/^\(\d+\)/.test(text) || /^[가-힣]\)/.test(text) || /^\([가-힣]\)/.test(text)) return 4;
+            return null;
+        }
+
+        function updateZoomUI() {
+            if (isFitMode) {
+                zoomIndicator.textContent = '맞춤';
+                fitPageBtn.classList.replace('text-gray-400', 'text-indigo-400');
+            } else {
+                zoomIndicator.textContent = Math.round(currentZoom * 100) + '%';
+                fitPageBtn.classList.replace('text-indigo-400', 'text-gray-400');
+            }
+            if(globalPdfDoc && currentPage > 0) renderPage(currentPage);
+        }
+        
+        fitPageBtn.addEventListener('click', () => { isFitMode = true; updateZoomUI(); });
+        zoomInBtn.addEventListener('click', () => { isFitMode = false; if (currentZoom < MAX_ZOOM) { currentZoom += ZOOM_STEP; updateZoomUI(); } });
+        zoomOutBtn.addEventListener('click', () => { isFitMode = false; if (currentZoom > MIN_ZOOM) { currentZoom -= ZOOM_STEP; updateZoomUI(); } });
+
+        window.addEventListener('resize', () => {
+            if (isFitMode && globalPdfDoc && currentPage > 0) {
+                clearTimeout(window.resizeTimer);
+                window.resizeTimer = setTimeout(() => { renderPage(currentPage); }, 150);
+            }
+            updatePageScrollThumb(); 
+        });
+        
+        // 커스텀 페이지 스크롤바 로직 구현
+        function updatePageScrollThumb() {
+            if (isDraggingPageScroll || totalPages <= 1 || !pageScrollTrack) return;
+            const trackHeight = pageScrollTrack.clientHeight;
+            const thumbHeight = pageScrollThumb.clientHeight;
+            const maxTop = trackHeight - thumbHeight - 4; 
+            let ratio = 0;
+            if (totalPages > 1) {
+                ratio = (currentPage - 1) / (totalPages - 1);
+            }
+            pageScrollThumb.style.top = `${(ratio * maxTop) + 2}px`;
+        }
+
+        pageScrollThumb.addEventListener('mousedown', (e) => {
+            isDraggingPageScroll = true;
+            pageScrollTooltip.classList.remove('hidden');
+            document.body.style.cursor = 'ns-resize';
+            pageScrollThumb.classList.add('bg-gray-400');
+            e.preventDefault();
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDraggingPageScroll) return;
+            
+            const trackRect = pageScrollTrack.getBoundingClientRect();
+            const thumbHeight = pageScrollThumb.clientHeight;
+            const maxTop = trackRect.height - thumbHeight - 4;
+            
+            let newTop = e.clientY - trackRect.top - (thumbHeight / 2);
+            if (newTop < 0) newTop = 0;
+            if (newTop > maxTop) newTop = maxTop;
+            
+            pageScrollThumb.style.top = `${newTop + 2}px`;
+            
+            let ratio = newTop / maxTop;
+            let targetPage = Math.round(ratio * (totalPages - 1)) + 1;
+            
+            pageScrollTooltip.style.top = `${newTop + 2 + thumbHeight/2}px`;
+            pageScrollTooltip.textContent = `p.${targetPage}`;
+            
+            if (window.dragRenderTimer) clearTimeout(window.dragRenderTimer);
+            window.dragRenderTimer = setTimeout(() => {
+                if (currentPage !== targetPage) {
+                    renderPage(targetPage);
+                }
+            }, 100); 
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (isDraggingPageScroll) {
+                isDraggingPageScroll = false;
+                pageScrollTooltip.classList.add('hidden');
+                document.body.style.cursor = '';
+                pageScrollThumb.classList.remove('bg-gray-400');
+                
+                const trackRect = pageScrollTrack.getBoundingClientRect();
+                const thumbHeight = pageScrollThumb.clientHeight;
+                const maxTop = trackRect.height - thumbHeight - 4;
+                let currentTop = parseFloat(pageScrollThumb.style.top) - 2;
+                let ratio = currentTop / maxTop;
+                let targetPage = Math.round(ratio * (totalPages - 1)) + 1;
+                
+                if (currentPage !== targetPage) {
+                    renderPage(targetPage);
+                }
+            }
+        });
+
+        pageScrollTrack.addEventListener('click', (e) => {
+            if (e.target === pageScrollThumb) return;
+            const trackRect = pageScrollTrack.getBoundingClientRect();
+            const thumbHeight = pageScrollThumb.clientHeight;
+            const maxTop = trackRect.height - thumbHeight - 4;
+            
+            let newTop = e.clientY - trackRect.top - (thumbHeight / 2);
+            if (newTop < 0) newTop = 0;
+            if (newTop > maxTop) newTop = maxTop;
+            
+            let ratio = newTop / maxTop;
+            let targetPage = Math.round(ratio * (totalPages - 1)) + 1;
+            renderPage(targetPage);
+        });
+
+        pageIndicatorCurrent.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                let targetPage = parseInt(pageIndicatorCurrent.value);
+                if (isNaN(targetPage)) targetPage = currentPage;
+                if (targetPage < 1) targetPage = 1;
+                if (targetPage > totalPages) targetPage = totalPages;
+                renderPage(targetPage);
+                pageIndicatorCurrent.blur(); 
+            }
+        });
+        pageIndicatorCurrent.addEventListener('blur', () => { pageIndicatorCurrent.value = currentPage; });
+
+        let isResizing = false;
+        resizer.addEventListener('mousedown', (e) => {
+            isResizing = true; document.body.style.cursor = 'col-resize';
+            const overlay = document.createElement('div'); overlay.id = 'dragOverlay'; overlay.style.position = 'fixed'; overlay.style.inset = '0'; overlay.style.zIndex = '9999'; overlay.style.cursor = 'col-resize';
+            document.body.appendChild(overlay);
+        });
+        document.addEventListener('mousemove', (e) => {
+            if (!isResizing) return;
+            let newWidth = e.clientX;
+            if (newWidth < 260) newWidth = 260; 
+            if (newWidth > window.innerWidth * 0.7) newWidth = window.innerWidth * 0.7; 
+            sidebar.style.width = `${newWidth}px`;
+        });
+        function stopResizing() {
+            if (isResizing) { isResizing = false; document.body.style.cursor = ''; const overlay = document.getElementById('dragOverlay'); if (overlay) overlay.remove(); }
+        }
+        window.addEventListener('mouseup', stopResizing);
+
+        let workerInitPromise = null;
+        async function initPdfWorker() { pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; }
+
+        async function fetchOutline(pdfDoc) {
+            const outline = await pdfDoc.getOutline();
+            if (!outline || outline.length === 0) return [];
+            
+            let loadedBookmarks = [];
+            
+            async function traverseOutline(nodes, depth) {
+                for (let i = 0; i < nodes.length; i++) {
+                    const node = nodes[i];
+                    let pageNum = 1; 
+                    
+                    try {
+                        let dest = node.dest;
+                        if (typeof dest === 'string') {
+                            dest = await pdfDoc.getDestination(dest);
+                        }
+                        if (dest && dest[0]) {
+                            const pageIndex = await pdfDoc.getPageIndex(dest[0]);
+                            if (pageIndex !== null && pageIndex >= 0) {
+                                pageNum = pageIndex + 1;
+                            }
+                        }
+                    } catch(e) {}
+                    
+                    loadedBookmarks.push({
+                        title: node.title.trim(),
+                        page: pageNum,
+                        depth: Math.min(depth, 4), 
+                        isPinned: node.title.includes('목차')
+                    });
+                    
+                    if (node.items && node.items.length > 0) {
+                        await traverseOutline(node.items, depth + 1);
+                    }
+                }
+            }
+            
+            await traverseOutline(outline, 1);
+            return loadedBookmarks;
+        }
+
+        function applyCharReplacements(text) {
+            if (!text) return text;
+            let replaced = text;
+            const replacements = [
+                [/>/g, '〉'], [/＞/g, '〉'], [/</g, '〈'], [/＜/g, '〈'],
+                [/·/g, 'ㆍ'], [/‘/g, "'"], [/’/g, "'"], [/・/g, 'ㆍ'],
+                [/｢/g, '「'], [/｣/g, '」'], [/〔/g, '['], [/〕/g, ']'],
+                [/\s?～\s?/g, '~'], [/〜/g, '~'], [/…/g, '...'], [/–/g, '-'],
+                [/“/g, '"'], [/”/g, '"'], [/【/g, '['], [/】/g, ']'], [/（/g, '('], [/）/g, ')']
+            ];
+            for (const [pattern, replacement] of replacements) { replaced = replaced.replace(pattern, replacement); }
+            return replaced;
+        }
+
+        replaceCharsBtn.addEventListener('click', () => {
+            let replacedCount = 0;
+            bookmarks.forEach(bm => {
+                const newTitle = applyCharReplacements(bm.title);
+                if (bm.title !== newTitle) { bm.title = newTitle; replacedCount++; }
+            });
+            if (replacedCount > 0) { renderBookmarks(); showToast(`${replacedCount}개 치환 완료`, 'magic'); }
+        });
+
+        autoSortBtn.addEventListener('click', () => {
+            let tableHeaderIndex = bookmarks.findIndex(bm => bm.title.replace(/\s/g, '').includes('표목차'));
+            let figureHeaderIndex = bookmarks.findIndex(bm => bm.title.replace(/\s/g, '').includes('그림목차'));
+
+            const tables = [];
+            const figures = [];
+            const others = [];
+
+            bookmarks.forEach((bm, i) => {
+                if (i === tableHeaderIndex || i === figureHeaderIndex) {
+                    others.push(bm);
+                    return;
+                }
+                
+                if (/^\s*[<\[\(〈「]?\s*표\s*[-0-9]+/.test(bm.title)) {
+                    tables.push(bm);
+                } else if (/^\s*[<\[\(〈「]?\s*그림\s*[-0-9]+/.test(bm.title)) {
+                    figures.push(bm);
+                } else {
+                    others.push(bm);
+                }
+            });
+
+            let newBookmarks = [];
+            let tablesAdded = false;
+            let figuresAdded = false;
+
+            others.forEach(bm => {
+                newBookmarks.push(bm);
+                if (bm.title.replace(/\s/g, '').includes('표목차')) {
+                    tables.forEach(t => {
+                        t.depth = bm.depth + 1; 
+                        newBookmarks.push(t);
+                    });
+                    tablesAdded = true;
+                }
+                if (bm.title.replace(/\s/g, '').includes('그림목차')) {
+                    figures.forEach(f => {
+                        f.depth = bm.depth + 1; 
+                        newBookmarks.push(f);
+                    });
+                    figuresAdded = true;
+                }
+            });
+
+            if (!tablesAdded && tables.length > 0) {
+                newBookmarks.push({ page: tables[0].page, title: '표목차', depth: 1, isPinned: true });
+                tables.forEach(t => { t.depth = 2; newBookmarks.push(t); });
+            }
+            if (!figuresAdded && figures.length > 0) {
+                newBookmarks.push({ page: figures[0].page, title: '그림목차', depth: 1, isPinned: true });
+                figures.forEach(f => { f.depth = 2; newBookmarks.push(f); });
+            }
+
+            bookmarks = newBookmarks;
+            activeBookmarkIndex = null; 
+            renderBookmarks();
+            showToast('표와 그림이 각각의 목차 아래로 정렬되었습니다.', 'magic');
+        });
+
+        document.addEventListener('selectionchange', () => {
+            if (currentPage === 0) return;
+            const selection = window.getSelection().toString();
+            if (selection && selection.length > 0 && selection.length < 150) {
+                const cleaned = cleanTitleText(selection);
+                bookmarkTitleInput.value = cleaned;
+                
+                const guessed = guessDepth(cleaned);
+                if(guessed !== null) {
+                    bookmarkDepthSelect.value = guessed.toString();
+                    bookmarkDepthSelect.classList.add('bg-blue-100', 'text-blue-800'); 
+                    setTimeout(() => bookmarkDepthSelect.classList.remove('bg-blue-100', 'text-blue-800'), 500);
+                }
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+                if (e.key === 'Enter' && e.target === bookmarkTitleInput) addBookmarkBtn.click();
+                return;
+            }
+
+            if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') {
+                if (globalPdfDoc && currentPage < totalPages) {
+                    e.preventDefault(); 
+                    renderPage(currentPage + 1);
+                }
+                return;
+            } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
+                if (globalPdfDoc && currentPage > 1) {
+                    e.preventDefault(); 
+                    renderPage(currentPage - 1);
+                }
+                return;
+            }
+
+            const isNumberKey = ['`', '~', '0', '1', '2', '3', '4'].includes(e.key);
+
+            if ((isNumberKey || e.key === 'Enter') && currentPage > 0) {
+                const selection = window.getSelection().toString();
+                
+                if (selection.trim()) {
+                    e.preventDefault();
+                    
+                    const cleanTitle = cleanTitleText(selection);
+                    
+                    if (cleanTitle) {
+                        let targetDepth = parseInt(bookmarkDepthSelect.value); 
+                        
+                        if (!isNumberKey && activeBookmarkIndex !== null && activeBookmarkIndex < bookmarks.length) {
+                            targetDepth = Math.min(4, bookmarks[activeBookmarkIndex].depth + 1);
+                        }
+
+                        if (isNumberKey) {
+                            targetDepth = parseInt(e.key);
+                            if (e.key === '`' || e.key === '~') targetDepth = 0;
+                        }
+                        
+                        const isPinned = cleanTitle.includes('목차');
+                        const newBookmark = { page: currentPage, title: cleanTitle, depth: targetDepth, isPinned };
+                        
+                        if (activeBookmarkIndex !== null && activeBookmarkIndex >= 0 && activeBookmarkIndex < bookmarks.length) {
+                            bookmarks.splice(activeBookmarkIndex + 1, 0, newBookmark);
+                            activeBookmarkIndex++; 
+                        } else {
+                            bookmarks.push(newBookmark);
+                            activeBookmarkIndex = bookmarks.length - 1;
+                        }
+                        
+                        renderBookmarks();
+                        window.getSelection().removeAllRanges(); 
+                        bookmarkTitleInput.value = ''; 
+                        showToast(`${targetDepth}단계 추가됨`);
+                    }
+                }
+            }
+        });
+
+        let scrollTimeout = null;
+        previewCol.addEventListener('wheel', (e) => {
+            if(e.ctrlKey) { e.preventDefault(); if(e.deltaY < 0) zoomInBtn.click(); else zoomOutBtn.click(); return; }
+            if (scrollTimeout || totalPages === 0 || currentPage === 0) return;
+            const atBottom = previewCol.scrollHeight - previewCol.scrollTop <= previewCol.clientHeight + 10;
+            const atTop = previewCol.scrollTop <= 10;
+            if (e.deltaY > 0 && currentPage < totalPages && atBottom) { renderPage(currentPage + 1); scrollTimeout = setTimeout(() => { scrollTimeout = null; }, 300); }
+            else if (e.deltaY < 0 && currentPage > 1 && atTop) { renderPage(currentPage - 1); scrollTimeout = setTimeout(() => { scrollTimeout = null; }, 300); }
+        });
+
+        addBookmarkBtn.addEventListener('click', () => {
+            if (currentPage === 0) return;
+            const rawTitle = applyCharReplacements(bookmarkTitleInput.value.trim()) || `[페이지 ${currentPage}]`;
+            
+            let targetDepth = parseInt(bookmarkDepthSelect.value); 
+            if (activeBookmarkIndex !== null && activeBookmarkIndex < bookmarks.length) {
+                targetDepth = Math.min(4, bookmarks[activeBookmarkIndex].depth + 1);
+            }
+
+            const isPinned = rawTitle.includes('목차');
+            const newBookmark = { page: currentPage, title: rawTitle, depth: targetDepth, isPinned };
+            
+            if (activeBookmarkIndex !== null && activeBookmarkIndex >= 0 && activeBookmarkIndex < bookmarks.length) {
+                bookmarks.splice(activeBookmarkIndex + 1, 0, newBookmark);
+                activeBookmarkIndex++;
+            } else {
+                bookmarks.push(newBookmark);
+                activeBookmarkIndex = bookmarks.length - 1;
+            }
+            
+            bookmarkTitleInput.value = ''; 
+            renderBookmarks();
+            window.getSelection().removeAllRanges();
+        });
+
+        function renderBookmarks() {
+            bookmarkCountSpan.textContent = bookmarks.length;
+            if (currentFileName) localStorage.setItem('pdf_bookmarks_' + currentFileName, JSON.stringify(bookmarks));
+
+            bookmarkList.innerHTML = '';
+            pinnedBookmarkList.innerHTML = ''; 
+            
+            let hasPinned = false;
+
+            if (bookmarks.length === 0) { 
+                emptyBookmarkState.style.display = 'flex'; 
+                pinnedSection.classList.add('hidden');
+                pinnedSection.classList.remove('flex');
+                return; 
+            } else { 
+                emptyBookmarkState.style.display = 'none'; 
+            }
+            
+            bookmarks.forEach((bm, index) => {
+                const li = document.createElement('li');
+                const isActiveThis = (index === activeBookmarkIndex); 
+                const isEditingThis = (index === editingBookmarkIndex);
+                
+                let borderClassArray = ['border-gray-200']; let textClass = 'text-xs font-medium text-gray-700'; let bgClass = 'bg-white';
+                
+                if (bm.depth === 0) { li.classList.add('ml-0'); borderClassArray = ['border-purple-300', 'border-l-[6px]', 'border-l-purple-600']; textClass = 'text-[15px] font-extrabold text-purple-900'; bgClass = 'bg-purple-50/70'; }
+                else if (bm.depth === 1) { li.classList.add('ml-0'); borderClassArray = ['border-indigo-200', 'border-l-4', 'border-l-indigo-500']; textClass = 'text-sm font-bold text-gray-800'; }
+                else if (bm.depth === 2) { li.classList.add('ml-4'); bgClass = 'bg-gray-50'; }
+                else if (bm.depth === 3) { li.classList.add('ml-8'); borderClassArray = ['border-transparent', 'border-b', 'border-b-gray-200']; bgClass = 'bg-transparent'; textClass = 'text-[11px] text-gray-600'; }
+                else { li.classList.add('ml-12'); borderClassArray = ['border-transparent', 'border-b', 'border-b-gray-100']; bgClass = 'bg-transparent'; textClass = 'text-[10px] text-gray-400'; }
+
+                li.className += ` flex justify-between items-center p-2.5 rounded-md group transition-all duration-200 mb-1.5 border hover:bg-indigo-50 cursor-pointer `;
+                
+                if (isActiveThis) {
+                    li.classList.add('selected-bookmark');
+                } else {
+                    li.classList.add(...borderClassArray, bgClass);
+                }
+
+                li.onclick = (e) => {
+                    if(e.target.closest('button') || e.target.closest('input')) return;
+                    
+                    activeBookmarkIndex = index;
+                    renderPage(bm.page); 
+                    renderBookmarks();
+                };
+                
+                const leftWrapper = document.createElement('div'); leftWrapper.className = 'flex items-center flex-1 overflow-hidden';
+
+                const dragHandle = document.createElement('i'); dragHandle.className = 'fa-solid fa-grip-vertical text-gray-300 mr-2.5 text-[10px] hover:text-indigo-500 cursor-grab'; dragHandle.onclick = (e) => e.stopPropagation(); 
+                
+                const titleContainer = document.createElement('div');
+                titleContainer.className = 'flex-1 overflow-hidden flex items-center pr-2';
+                
+                const titleSpan = document.createElement('span'); 
+                titleSpan.className = `${textClass} truncate transition-colors w-full ${isEditingThis ? 'hidden' : ''}`; 
+                titleSpan.textContent = bm.title;
+
+                const editInput = document.createElement('input');
+                editInput.type = 'text';
+                editInput.className = `${isEditingThis ? '' : 'hidden'} flex-1 border-b border-indigo-400 bg-transparent outline-none ${textClass} w-full`;
+                editInput.value = bm.title;
+
+                titleContainer.appendChild(titleSpan);
+                titleContainer.appendChild(editInput);
+
+                leftWrapper.appendChild(dragHandle); leftWrapper.appendChild(titleContainer);
+
+                const rightWrapper = document.createElement('div'); rightWrapper.className = 'flex items-center shrink-0 pl-2';
+                
+                const pageSpan = document.createElement('span'); pageSpan.className = 'text-[10px] text-indigo-700 font-bold bg-indigo-100/50 px-1.5 py-0.5 rounded shrink-0'; pageSpan.textContent = `p.${bm.page}`;
+
+                const pinBtn = document.createElement('button'); 
+                pinBtn.className = 'text-gray-300 hover:text-indigo-500 focus:outline-none shrink-0 w-6 h-6 flex items-center justify-center rounded-full hover:bg-indigo-50 transition-colors ml-1';
+                if (bm.isPinned) { pinBtn.className = 'text-indigo-500 hover:text-indigo-600 focus:outline-none shrink-0 w-6 h-6 flex items-center justify-center rounded-full hover:bg-indigo-50 ml-1'; }
+                pinBtn.innerHTML = `<i class="fa-solid fa-thumbtack text-[10px]"></i>`;
+                pinBtn.title = bm.isPinned ? "고정 해제" : "상단에 고정";
+                pinBtn.onclick = (e) => { e.stopPropagation(); bm.isPinned = !bm.isPinned; renderBookmarks(); };
+
+                const editBtn = document.createElement('button'); 
+                editBtn.className = `text-gray-300 hover:text-indigo-500 opacity-0 group-hover:opacity-100 transition-opacity ml-1 focus:outline-none shrink-0 w-6 h-6 flex items-center justify-center rounded-full hover:bg-indigo-50 ${isEditingThis ? 'hidden' : ''}`;
+                editBtn.innerHTML = `<i class="fa-solid fa-pen text-[10px]"></i>`;
+                editBtn.title = "목차명 직접 수정";
+                
+                const saveEditBtn = document.createElement('button');
+                saveEditBtn.className = `${isEditingThis ? '' : 'hidden'} text-green-500 hover:text-green-600 focus:outline-none shrink-0 w-6 h-6 flex items-center justify-center rounded-full hover:bg-green-50 ml-1`;
+                saveEditBtn.innerHTML = `<i class="fa-solid fa-check text-xs"></i>`;
+                saveEditBtn.title = "수정 완료 (Enter)";
+
+                editBtn.onclick = (e) => { 
+                    e.stopPropagation();
+                    editingBookmarkIndex = index; 
+                    activeBookmarkIndex = index; 
+                    renderBookmarks(); 
+                };
+
+                const commitEdit = () => {
+                    const newTitle = applyCharReplacements(editInput.value.trim());
+                    if (newTitle) bookmarks[index].title = newTitle;
+                    editingBookmarkIndex = null;
+                    renderBookmarks();
+                };
+
+                saveEditBtn.onclick = (e) => { e.stopPropagation(); commitEdit(); };
+
+                editInput.addEventListener('keydown', (e) => {
+                    if(e.key === 'Enter') { e.preventDefault(); commitEdit(); } 
+                    else if (e.key === 'Escape') { editingBookmarkIndex = null; renderBookmarks(); }
+                });
+
+                const delBtn = document.createElement('button'); delBtn.className = `text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-1 focus:outline-none shrink-0 w-6 h-6 flex items-center justify-center rounded-full hover:bg-red-50 ${isEditingThis ? 'hidden' : ''}`; delBtn.innerHTML = `<i class="fa-solid fa-trash-can text-xs"></i>`; 
+                delBtn.onclick = (e) => { 
+                    e.stopPropagation(); 
+                    bookmarks.splice(index, 1); 
+                    if(activeBookmarkIndex === index) activeBookmarkIndex = null;
+                    else if (activeBookmarkIndex > index) activeBookmarkIndex--; 
+                    renderBookmarks(); 
+                };
+
+                rightWrapper.appendChild(pageSpan); 
+                rightWrapper.appendChild(pinBtn); 
+                rightWrapper.appendChild(editBtn); 
+                rightWrapper.appendChild(saveEditBtn); 
+                rightWrapper.appendChild(delBtn); 
+                li.appendChild(leftWrapper); li.appendChild(rightWrapper);
+                
+                li.draggable = true; 
+
+                li.addEventListener('dragstart', (e) => { draggedBookmarkIndex = index; setTimeout(() => li.classList.add('ghost-item'), 0); e.dataTransfer.effectAllowed = 'move'; });
+                li.addEventListener('dragend', () => { li.classList.remove('ghost-item'); draggedBookmarkIndex = null; });
+                li.addEventListener('dragover', (e) => { e.preventDefault(); li.classList.add('drag-over-top'); });
+                li.addEventListener('dragleave', () => li.classList.remove('drag-over-top'));
+                li.addEventListener('drop', (e) => { 
+                    e.preventDefault(); 
+                    li.classList.remove('drag-over-top'); 
+                    if (draggedBookmarkIndex !== null && draggedBookmarkIndex !== index) { 
+                        const draggedItem = bookmarks.splice(draggedBookmarkIndex, 1)[0]; 
+                        bookmarks.splice(index, 0, draggedItem); 
+                        activeBookmarkIndex = null;
+                        renderBookmarks(); 
+                    } 
+                });
+                
+                if (bm.isPinned) {
+                    pinnedBookmarkList.appendChild(li);
+                    hasPinned = true;
+                } else {
+                    bookmarkList.appendChild(li);
+                }
+
+                if (isEditingThis) {
+                    setTimeout(() => { editInput.focus(); editInput.select(); }, 0);
+                }
+            });
+
+            if (hasPinned) {
+                pinnedSection.classList.remove('hidden');
+                pinnedSection.classList.add('flex');
+            } else {
+                pinnedSection.classList.add('hidden');
+                pinnedSection.classList.remove('flex');
+            }
+        }
+
+        function scanPageForHeaders(textItems, viewport) {
+            suggestionList.innerHTML = '';
+            const lines = {};
+            let fontSizes = [];
+
+            textItems.forEach(item => {
+                if(!item.str.trim()) return;
+                const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+                const y = Math.round(tx[5] / 4) * 4; 
+                const fontSize = Math.abs(tx[3]);
+                
+                if (!lines[y]) lines[y] = { text: '', fontSize: fontSize };
+                lines[y].text += item.str;
+                fontSizes.push(fontSize);
+            });
+
+            fontSizes.sort((a,b)=>a-b);
+            const medianFontSize = fontSizes[Math.floor(fontSizes.length/2)] || 12;
+            const suggestions = [];
+            
+            Object.values(lines).forEach(line => {
+                const text = cleanTitleText(line.text);
+                if(text.length < 2 || text.length > 50) return; 
+
+                let isHeader = false;
+                let depth = guessDepth(text);
+
+                if (depth !== null) {
+                    isHeader = true; 
+                } else if (line.fontSize > medianFontSize * 1.3) {
+                    isHeader = true;
+                    depth = 1;
+                }
+
+                if(isHeader) {
+                    suggestions.push({ title: text, depth: depth });
+                }
+            });
+
+            if(suggestions.length > 0) {
+                noSuggestionMsg.classList.add('hidden');
+                const uniqueSuggestions = suggestions.filter((v,i,a)=>a.findIndex(t=>(t.title === v.title))===i);
+
+                uniqueSuggestions.forEach(sug => {
+                    const li = document.createElement('li');
+                    li.className = 'suggestion-item flex justify-between items-center p-2 bg-white border border-gray-200 rounded-md hover:border-blue-400 hover:shadow-sm transition-all group focus-within:border-blue-400 focus-within:shadow-sm';
+                    
+                    const titleInput = document.createElement('input');
+                    titleInput.type = 'text';
+                    titleInput.className = 'text-xs font-bold text-gray-700 flex-1 min-w-0 pr-2 bg-transparent border-b border-transparent hover:border-gray-300 focus:border-blue-400 focus:outline-none transition-colors';
+                    titleInput.value = sug.title;
+                    
+                    const depthSelect = document.createElement('select');
+                    depthSelect.className = 'text-[10px] font-bold text-blue-600 bg-blue-50 border border-blue-200 rounded px-1 py-0.5 mr-2 shrink-0 outline-none focus:ring-1 focus:border-blue-400 cursor-pointer transition-colors hover:bg-blue-100';
+                    for(let i = 0; i <= 4; i++) {
+                        const opt = document.createElement('option');
+                        opt.value = i;
+                        opt.textContent = `${i}단계`;
+                        if(i === sug.depth) opt.selected = true;
+                        depthSelect.appendChild(opt);
+                    }
+
+                    const addBtn = document.createElement('button');
+                    addBtn.className = 'w-6 h-6 flex items-center justify-center bg-blue-100 text-blue-600 rounded hover:bg-blue-600 hover:text-white transition-colors shrink-0';
+                    addBtn.innerHTML = '<i class="fa-solid fa-plus text-xs"></i>';
+                    
+                    addBtn.onclick = () => {
+                        const finalTitle = applyCharReplacements(titleInput.value.trim());
+                        if (!finalTitle) return; 
+
+                        const finalDepth = parseInt(depthSelect.value); 
+                        const isPinned = finalTitle.includes('목차'); 
+
+                        const newBookmark = { page: currentPage, title: finalTitle, depth: finalDepth, isPinned };
+
+                        if (activeBookmarkIndex !== null && activeBookmarkIndex >= 0 && activeBookmarkIndex < bookmarks.length) {
+                            bookmarks.splice(activeBookmarkIndex + 1, 0, newBookmark);
+                            activeBookmarkIndex++;
+                        } else {
+                            bookmarks.push(newBookmark);
+                            activeBookmarkIndex = bookmarks.length - 1;
+                        }
+
+                        renderBookmarks();
+                        showToast(`추천 항목 추가됨`, 'magic');
+                        
+                        addBtn.innerHTML = '<i class="fa-solid fa-check text-xs"></i>';
+                        addBtn.classList.replace('bg-blue-100', 'bg-green-100');
+                        addBtn.classList.replace('text-blue-600', 'text-green-600');
+                        addBtn.disabled = true;
+                        
+                        titleInput.disabled = true; 
+                        titleInput.classList.add('text-gray-400');
+                        depthSelect.disabled = true;
+                        depthSelect.classList.add('text-gray-400', 'bg-gray-50', 'border-gray-200');
+                    };
+
+                    titleInput.addEventListener('keydown', (e) => {
+                        if(e.key === 'Enter') {
+                            e.preventDefault();
+                            if(!addBtn.disabled) addBtn.click();
+                        }
+                    });
+
+                    li.appendChild(titleInput);
+                    li.appendChild(depthSelect);
+                    li.appendChild(addBtn);
+                    suggestionList.appendChild(li);
+                });
+            } else {
+                noSuggestionMsg.classList.remove('hidden');
+            }
+        }
+
+        let renderTask = null; 
+        prevPageBtn.addEventListener('click', () => renderPage(currentPage - 1));
+        nextPageBtn.addEventListener('click', () => renderPage(currentPage + 1));
+
+        async function renderPage(pageNum) {
+            if (!globalPdfDoc || pageNum < 1 || pageNum > totalPages) return;
+            currentPage = pageNum; pageIndicatorCurrent.value = currentPage; 
+            prevPageBtn.disabled = currentPage === 1; nextPageBtn.disabled = currentPage === totalPages;
+            
+            try {
+                const page = await globalPdfDoc.getPage(pageNum);
+                
+                const unscaledViewport = page.getViewport({ scale: 1.0 });
+                if (isFitMode) {
+                    const paddingY = 40; 
+                    currentZoom = (previewCol.clientHeight - paddingY) / unscaledViewport.height;
+                    zoomIndicator.textContent = '맞춤';
+                    fitPageBtn.classList.replace('text-gray-400', 'text-indigo-400');
+                } else {
+                    zoomIndicator.textContent = Math.round(currentZoom * 100) + '%';
+                    fitPageBtn.classList.replace('text-indigo-400', 'text-gray-400');
+                }
+
+                const viewport = page.getViewport({ scale: currentZoom });
+                const wrapper = document.createElement('div'); wrapper.className = 'relative shadow-2xl bg-white mx-auto'; wrapper.style.width = `${viewport.width}px`; wrapper.style.height = `${viewport.height}px`;
+                const canvas = document.createElement('canvas'); canvas.width = viewport.width; canvas.height = viewport.height; canvas.className = 'absolute inset-0 pointer-events-none';
+                const textLayer = document.createElement('div'); textLayer.className = 'pdf-text-layer';
+
+                wrapper.appendChild(canvas); wrapper.appendChild(textLayer);
+                const renderContext = { canvasContext: canvas.getContext('2d'), viewport: viewport };
+                
+                if (renderTask) await renderTask.cancel();
+                renderTask = page.render(renderContext); await renderTask.promise;
+
+                const canvasContext = canvas.getContext('2d');
+                const textContent = await page.getTextContent();
+                
+                textContent.items.forEach(item => {
+                    const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+                    const span = document.createElement('span'); span.textContent = item.str; 
+                    const fontHeight = Math.abs(tx[3]) || 12; span.style.fontSize = `${fontHeight}px`; span.style.fontFamily = item.fontName || 'sans-serif'; span.style.left = `${tx[4]}px`; span.style.top = `${tx[5] - (fontHeight * 0.8)}px`; 
+                    const targetWidth = item.width * viewport.scale; canvasContext.font = `${fontHeight}px ${span.style.fontFamily}`; const measuredWidth = canvasContext.measureText(item.str).width || (item.str.length * fontHeight * 0.5); const scaleX = targetWidth / measuredWidth;
+                    span.style.transform = `scaleX(${scaleX})`; span.style.transformOrigin = 'left top'; span.style.height = `${fontHeight}px`;
+                    textLayer.appendChild(span);
+                });
+
+                canvasWrapper.innerHTML = ''; canvasWrapper.appendChild(wrapper); 
+                previewCol.scrollTop = 0;
+                
+                scanPageForHeaders(textContent.items, viewport);
+                updatePageScrollThumb(); 
+
+            } catch(e) { if (e.name !== 'RenderingCancelledException') { console.error('페이지 렌더링 오류:', e); } }
+        }
+
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+        dropZone.addEventListener('drop', (e) => { e.preventDefault(); dropZone.classList.remove('dragover'); if (e.dataTransfer.files[0]?.type === 'application/pdf') loadFile(e.dataTransfer.files[0]); });
+        dropZone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => { if (e.target.files.length > 0) loadFile(e.target.files[0]); });
+
+        resetFileBtn.addEventListener('click', (e) => {
+            e.stopPropagation(); 
+            if (currentFileUrl) URL.revokeObjectURL(currentFileUrl);
+            globalPdfDoc = null; currentFileObj = null; currentFileName = ''; currentPage = 0; totalPages = 0; bookmarks = [];
+            fileInput.value = ''; fileNameDisplay.textContent = '현재 열린 문서가 없습니다.';
+            resetFileBtn.classList.add('hidden'); emptyState.classList.remove('hidden'); canvasWrapper.innerHTML = ''; sidebarOverlay.classList.remove('hidden');
+            savePdfBtn.disabled = true; saveTxtBtn.disabled = true; saveTocBtn.disabled = true; clearBtn.disabled = true;
+            pageIndicatorCurrent.value = '0'; pageIndicatorTotal.textContent = '0';
+            scannerPanel.classList.add('hidden'); 
+            pageScrollTrack.classList.add('hidden'); 
+            bookmarkDepthSelect.value = "0"; 
+            activeBookmarkIndex = null; 
+            editingBookmarkIndex = null;
+            renderBookmarks();
+        });
+
+        async function loadFile(file) {
+            try {
+                sidebarOverlay.classList.remove('hidden'); emptyState.classList.remove('hidden');
+                currentFileName = file.name; currentFileObj = file; 
+                await initPdfWorker();
+                if (currentFileUrl) URL.revokeObjectURL(currentFileUrl);
+                currentFileUrl = URL.createObjectURL(file); globalPdfDoc = await pdfjsLib.getDocument({ url: currentFileUrl }).promise;
+                totalPages = globalPdfDoc.numPages; pageIndicatorTotal.textContent = totalPages;
+                
+                bookmarkDepthSelect.value = "0";
+                activeBookmarkIndex = null; 
+                editingBookmarkIndex = null;
+
+                const savedData = localStorage.getItem('pdf_bookmarks_' + currentFileName);
+                if (savedData) { 
+                    try { bookmarks = JSON.parse(savedData); } catch (e) { bookmarks = []; } 
+                } else { 
+                    bookmarks = await fetchOutline(globalPdfDoc);
+                    if(bookmarks.length > 0) {
+                        showToast(`PDF 파일의 기존 목차 ${bookmarks.length}개를 성공적으로 불러왔습니다!`, 'magic');
+                    }
+                } 
+
+                renderBookmarks(); fileNameDisplay.textContent = currentFileName; resetFileBtn.classList.remove('hidden'); sidebarOverlay.classList.add('hidden'); emptyState.classList.add('hidden');
+                savePdfBtn.disabled = false; saveTxtBtn.disabled = false; saveTocBtn.disabled = false; clearBtn.disabled = false;
+                
+                scannerPanel.classList.remove('hidden'); 
+                if (totalPages > 1) pageScrollTrack.classList.remove('hidden'); 
+                
+                renderPage(1);
+            } catch (err) { alert("PDF 로드 실패"); }
+        }
+
+        function triggerDownloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url); }
+        function createOutlines(bookmarksList, parentNode, level, currentIndex) {
+            for (let i = currentIndex; i < bookmarksList.length; i++) {
+                const bm = bookmarksList[i];
+                if (bm.depth === level) parentNode.addItem(bm.title, bm.page);
+                else if (bm.depth > level) { const childParent = parentNode.children.length > 0 ? parentNode.children[parentNode.children.length - 1] : parentNode; i = createOutlines(bookmarksList, childParent, bm.depth, i) - 1; } 
+                else return i;
+            }
+            return bookmarksList.length;
+        }
+
+        savePdfBtn.addEventListener('click', async () => {
+            if (!currentFileObj || bookmarks.length === 0) return;
+            try {
+                savePdfBtn.disabled = true; progressSection.classList.remove('hidden'); statusText.textContent = '저장 중...'; progressBar.style.width = '50%';
+                const fileBytes = await currentFileObj.arrayBuffer(); const { PDFDocument, PDFName, PDFHexString, PDFNumber } = PDFLib; const pdfDoc = await PDFDocument.load(fileBytes); const context = pdfDoc.context;
+                const outlinesDictRef = context.nextRef(); const outlinesDict = context.obj({ Type: 'Outlines' }); context.assign(outlinesDictRef, outlinesDict); pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesDictRef);
+
+                class OutlineNode {
+                    constructor(title, destPageNum, parentRef) { this.title = title; this.destPageNum = destPageNum; this.parentRef = parentRef; this.children = []; this.ref = context.nextRef(); }
+                    addItem(title, page) { const child = new OutlineNode(title, page, this.ref); this.children.push(child); return child; }
+                }
+                
+                const rootNode = new OutlineNode('Root', null, null); rootNode.ref = outlinesDictRef; const initialLevel = Math.min(...bookmarks.map(b => b.depth)); createOutlines(bookmarks, rootNode, initialLevel, 0);
+
+                function buildPdfOutlineItems(node, parentNodeObj) {
+                    if (node.children.length === 0) return { first: null, last: null, count: 0 };
+                    let prevRef = null, firstRef = null, lastRef = null, nodeCount = 0;
+                    for (let i = 0; i < node.children.length; i++) {
+                        const child = node.children[i]; nodeCount++;
+                        if (i === 0) firstRef = child.ref; lastRef = child.ref;
+                        let targetPageIndex = child.destPageNum - 1; if (targetPageIndex >= pdfDoc.getPageCount()) targetPageIndex = pdfDoc.getPageCount() - 1; if (targetPageIndex < 0) targetPageIndex = 0;
+                        const destArray = context.obj([pdfDoc.getPage(targetPageIndex).ref, PDFName.of('XYZ'), null, null, null]); const itemDict = context.obj({ Title: PDFHexString.fromText(child.title), Parent: node.ref, Dest: destArray });
+                        if (prevRef) { itemDict.set(PDFName.of('Prev'), prevRef); context.lookup(prevRef).set(PDFName.of('Next'), child.ref); }
+                        const childDescendants = buildPdfOutlineItems(child, itemDict);
+                        if (childDescendants.count > 0) { itemDict.set(PDFName.of('First'), childDescendants.first); itemDict.set(PDFName.of('Last'), childDescendants.last); itemDict.set(PDFName.of('Count'), PDFNumber.of(childDescendants.count)); nodeCount += childDescendants.count; }
+                        context.assign(child.ref, itemDict); prevRef = child.ref;
+                    }
+                    return { first: firstRef, last: lastRef, count: nodeCount };
+                }
+
+                const rootDescendants = buildPdfOutlineItems(rootNode, outlinesDict);
+                if (rootDescendants.count > 0) { outlinesDict.set(PDFName.of('First'), rootDescendants.first); outlinesDict.set(PDFName.of('Last'), rootDescendants.last); outlinesDict.set(PDFName.of('Count'), PDFNumber.of(rootDescendants.count)); }
+
+                const pdfBytes = await pdfDoc.save(); 
+                triggerDownloadBlob(new Blob([pdfBytes], { type: 'application/pdf' }), currentFileName);
+                progressBar.style.width = '100%'; setTimeout(() => progressSection.classList.add('hidden'), 1000); savePdfBtn.disabled = false;
+            } catch (error) { alert("저장 실패"); savePdfBtn.disabled = false; }
+        });
+
+        saveTxtBtn.addEventListener('click', () => {
+            if (bookmarks.length === 0) return;
+            const minDepth = Math.min(...bookmarks.map(b => b.depth));
+            const text = bookmarks.map(bm => {
+                const relDepth = bm.depth - minDepth;
+                const indent = ' '.repeat(relDepth > 0 ? relDepth : 0);
+                return `${indent}${bm.title} = ${bm.page}`;
+            }).join('\r\n');
+            const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+            const baseFileName = currentFileName.replace(/\.[^/.]+$/, "");
+            triggerDownloadBlob(blob, `${baseFileName}.txt`);
+        });
+
+        saveTocBtn.addEventListener('click', () => {
+             if (bookmarks.length === 0) {
+                 alert('저장할 목차가 없습니다.');
+                 return;
+             }
+             
+             let tocContent = '';
+             let currentTag = null;
+             const minDepth = Math.min(...bookmarks.map(b => b.depth));
+             
+             bookmarks.forEach(bm => {
+                 let nextTag = currentTag || 'body';
+                 
+                 // 최상위 레벨 항목일 때 태그 종류 판단
+                 if (bm.depth === minDepth) {
+                     const lowerTitle = bm.title.toLowerCase().replace(/\s/g, '');
+                     if (lowerTitle.includes('표목차')) nextTag = 'table';
+                     else if (lowerTitle.includes('그림목차') || lowerTitle.includes('도목차')) nextTag = 'figure';
+                     else if (lowerTitle.includes('박스목차') || lowerTitle.includes('글상자목차')) nextTag = 'box';
+                     else nextTag = 'body';
+                 }
+
+                 // 태그가 바뀌거나 맨 처음 시작할 때 (태그 열고 바로 같은 줄에 텍스트 작성)
+                 if (currentTag !== nextTag || !currentTag) {
+                     if (currentTag) {
+                         tocContent += `</${currentTag}>\r\n`;
+                     }
+                     currentTag = nextTag;
+                     tocContent += `<${currentTag}>${bm.title} ${bm.page}\r\n`;
+                 } else {
+                     // 같은 태그 내의 일반/하위 항목 (들여쓰기 적용)
+                     const relDepth = bm.depth - minDepth;
+                     const indent = ' '.repeat(relDepth > 0 ? relDepth : 0);
+                     tocContent += `${indent}${bm.title} ${bm.page}\r\n`;
+                 }
+             });
+             
+             // 마지막으로 열려있는 태그 닫기
+             if (currentTag) {
+                 tocContent += `</${currentTag}>\r\n`;
+             }
+             
+             const blob = new Blob([tocContent], { type: 'text/plain;charset=utf-8' });
+             const baseFileName = currentFileName.replace(/\.[^/.]+$/, "");
+             triggerDownloadBlob(blob, `${baseFileName}.toc`);
+             showToast('TOC 파일이 저장되었습니다.');
+        });
+
+        clearBtn.addEventListener('click', () => { 
+            if(confirm('작성된 모든 목차를 지우시겠습니까? (PDF는 닫히지 않습니다)')) { 
+                bookmarks = [];
+                if (currentFileName) localStorage.removeItem('pdf_bookmarks_' + currentFileName); 
+                activeBookmarkIndex = null;
+                editingBookmarkIndex = null;
+                renderBookmarks();
+                showToast('목차가 모두 초기화되었습니다.', 'success');
+            } 
+        });
+    </script>
+</body>
+</html>
